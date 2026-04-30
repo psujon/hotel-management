@@ -88,13 +88,49 @@ app.use('/api', authMiddleware);
 app.get('/api/dashboard', async (req, res) => {
   await connectDB();
   try {
-    const [sales, expenses, transactions, membersCount] = await Promise.all([
-      Sale.aggregate([{ $group: { _id: null, total: { $sum: '$amount' } } }]),
-      Expense.aggregate([{ $group: { _id: null, total: { $sum: '$amount' } } }]),
-      Transaction.aggregate([
-        { $group: { _id: '$type', total: { $sum: '$amount' } } }
+    const { month } = req.query; // Expecting 'YYYY-MM'
+
+    let dateMatch = {};
+    if (month) {
+      const bdStartTimeStr = `${month}-01T00:00:00+06:00`;
+      const startDate = new Date(bdStartTimeStr);
+      
+      const [y, m] = month.split('-');
+      let ny = parseInt(y);
+      let nm = parseInt(m) + 1;
+      if (nm > 12) { nm = 1; ny++; }
+      const bdNextMonthTimeStr = `${ny}-${nm.toString().padStart(2, '0')}-01T00:00:00+06:00`;
+      const nextMonth = new Date(bdNextMonthTimeStr);
+      
+      dateMatch.date = { $gte: startDate, $lt: nextMonth };
+    }
+
+    // 12 months chart logic considering Asia/Dhaka timezone
+    const bdNow = new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Dhaka"}));
+    let startY = bdNow.getFullYear();
+    let startM = bdNow.getMonth() - 11;
+    while (startM < 0) { startM += 12; startY--; }
+    
+    const twelveMonthsAgoStr = `${startY}-${(startM + 1).toString().padStart(2, '0')}-01T00:00:00+06:00`;
+    const twelveMonthsAgo = new Date(twelveMonthsAgoStr);
+
+    const [sales, expenses, transactions, membersCount, chartSales, chartExpenses, chartTransactions] = await Promise.all([
+      Sale.aggregate([{ $match: dateMatch }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      Expense.aggregate([{ $match: dateMatch }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
+      Transaction.aggregate([{ $match: dateMatch }, { $group: { _id: '$type', total: { $sum: '$amount' } } }]),
+      Member.countDocuments(),
+      Sale.aggregate([
+        { $match: { date: { $gte: twelveMonthsAgo } } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$date", timezone: "Asia/Dhaka" } }, total: { $sum: '$amount' } } }
       ]),
-      Member.countDocuments()
+      Expense.aggregate([
+        { $match: { date: { $gte: twelveMonthsAgo } } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$date", timezone: "Asia/Dhaka" } }, total: { $sum: '$amount' } } }
+      ]),
+      Transaction.aggregate([
+        { $match: { date: { $gte: twelveMonthsAgo } } },
+        { $group: { _id: { month: { $dateToString: { format: "%Y-%m", date: "$date", timezone: "Asia/Dhaka" } }, type: '$type' }, total: { $sum: '$amount' } } }
+      ])
     ]);
 
     const totalSales = sales.length > 0 ? sales[0].total : 0;
@@ -107,13 +143,44 @@ app.get('/api/dashboard', async (req, res) => {
       if (t._id === 'food_expense') totalFoodExpenses = t.total;
     });
 
+    // Format 12-month chart data
+    const chartDataMap = {};
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    for (let i = 0; i < 12; i++) {
+      let m = startM + i;
+      let y = startY;
+      while (m >= 12) { m -= 12; y++; }
+      
+      const mStr = `${y}-${(m + 1).toString().padStart(2, '0')}`;
+      const monthName = monthNames[m];
+      const yearShort = y.toString().slice(-2);
+      chartDataMap[mStr] = { name: `${monthName} ${yearShort}`, Income: 0, Expense: 0, sortKey: mStr };
+    }
+
+    chartSales.forEach(s => {
+      if (chartDataMap[s._id]) chartDataMap[s._id].Income += s.total;
+    });
+    chartExpenses.forEach(e => {
+      if (chartDataMap[e._id]) chartDataMap[e._id].Expense += e.total;
+    });
+    chartTransactions.forEach(t => {
+      const mStr = t._id.month;
+      if (chartDataMap[mStr]) {
+        if (t._id.type === 'deposit') chartDataMap[mStr].Income += t.total;
+        if (t._id.type === 'food_expense') chartDataMap[mStr].Expense += t.total;
+      }
+    });
+
+    const chartData = Object.values(chartDataMap).sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
     res.json({
       totalSales,
       totalExpenses,
       totalDeposits,
       totalFoodExpenses,
       membersCount,
-      netBalance: totalSales + totalDeposits - totalExpenses - totalFoodExpenses
+      netBalance: totalSales + totalDeposits - totalExpenses - totalFoodExpenses,
+      chartData
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -264,10 +331,26 @@ app.delete('/api/transactions/:id', async (req, res) => {
 app.get('/api/reports/members', async (req, res) => {
   await connectDB();
   try {
-    // Get all members and calculate their balances
-    const members = await Member.find().lean();
+    const { month, memberId } = req.query;
+
+    let memberMatch = {};
+    if (memberId) memberMatch._id = memberId;
+
+    const members = await Member.find(memberMatch).lean();
+
+    let dateMatch = {};
+    if (month) {
+      const startDate = new Date(`${month}-01T00:00:00.000Z`);
+      const nextMonth = new Date(startDate);
+      nextMonth.setMonth(startDate.getMonth() + 1);
+      dateMatch.date = { $gte: startDate, $lt: nextMonth };
+    }
+
+    let txMatch = { ...dateMatch };
+    if (memberId) txMatch.memberId = new mongoose.Types.ObjectId(memberId);
 
     const transactions = await Transaction.aggregate([
+      { $match: txMatch },
       {
         $group: {
           _id: { memberId: '$memberId', type: '$type' },
@@ -276,8 +359,11 @@ app.get('/api/reports/members', async (req, res) => {
       }
     ]);
 
+    let saleMatch = { memberId: { $exists: true, $ne: null }, ...dateMatch };
+    if (memberId) saleMatch.memberId = new mongoose.Types.ObjectId(memberId);
+
     const sales = await Sale.aggregate([
-      { $match: { memberId: { $exists: true, $ne: null } } },
+      { $match: saleMatch },
       { $group: { _id: '$memberId', total: { $sum: '$amount' } } }
     ]);
 
@@ -310,6 +396,36 @@ app.get('/api/reports/members', async (req, res) => {
     });
 
     res.json(report);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/api/reports/statement', async (req, res) => {
+  await connectDB();
+  try {
+    const { month, memberId } = req.query;
+    if (!memberId) return res.status(400).json({ error: 'memberId is required' });
+
+    let dateMatch = {};
+    if (month) {
+      const startDate = new Date(`${month}-01T00:00:00.000Z`);
+      const nextMonth = new Date(startDate);
+      nextMonth.setMonth(startDate.getMonth() + 1);
+      dateMatch.date = { $gte: startDate, $lt: nextMonth };
+    }
+
+    const txs = await Transaction.find({ memberId, ...dateMatch }).lean();
+    const sales = await Sale.find({ memberId, ...dateMatch }).lean();
+
+    const statement = [
+      ...txs.map(t => ({ id: t._id, date: t.date, type: t.type, amount: t.amount, description: t.description })),
+      ...sales.map(s => ({ id: s._id, date: s.date, type: 'purchase', amount: s.amount, description: s.description }))
+    ];
+
+    statement.sort((a, b) => new Date(a.date) - new Date(b.date));
+
+    res.json(statement);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
