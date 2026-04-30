@@ -33,7 +33,7 @@ const connectDB = async () => {
 
 // --- API Routes ---
 
-const JWT_SECRET = process.env.JWT_SECRET || 'hotel_management_secret_key';
+const JWT_SECRET = process.env.JWT_SECRET || 'hotel_management_secret_key_151421222';
 
 // Auth Routes
 app.post('/api/auth/register', async (req, res) => {
@@ -94,23 +94,23 @@ app.get('/api/dashboard', async (req, res) => {
     if (month) {
       const bdStartTimeStr = `${month}-01T00:00:00+06:00`;
       const startDate = new Date(bdStartTimeStr);
-      
+
       const [y, m] = month.split('-');
       let ny = parseInt(y);
       let nm = parseInt(m) + 1;
       if (nm > 12) { nm = 1; ny++; }
       const bdNextMonthTimeStr = `${ny}-${nm.toString().padStart(2, '0')}-01T00:00:00+06:00`;
       const nextMonth = new Date(bdNextMonthTimeStr);
-      
+
       dateMatch.date = { $gte: startDate, $lt: nextMonth };
     }
 
     // 12 months chart logic considering Asia/Dhaka timezone
-    const bdNow = new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Dhaka"}));
+    const bdNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka" }));
     let startY = bdNow.getFullYear();
     let startM = bdNow.getMonth() - 11;
     while (startM < 0) { startM += 12; startY--; }
-    
+
     const twelveMonthsAgoStr = `${startY}-${(startM + 1).toString().padStart(2, '0')}-01T00:00:00+06:00`;
     const twelveMonthsAgo = new Date(twelveMonthsAgoStr);
 
@@ -150,7 +150,7 @@ app.get('/api/dashboard', async (req, res) => {
       let m = startM + i;
       let y = startY;
       while (m >= 12) { m -= 12; y++; }
-      
+
       const mStr = `${y}-${(m + 1).toString().padStart(2, '0')}`;
       const monthName = monthNames[m];
       const yearShort = y.toString().slice(-2);
